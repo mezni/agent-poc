@@ -84,3 +84,53 @@ export async function fetchRecentAudit(
   }
   return (await response.json()) as AuditRecentResponse;
 }
+
+export interface LogRecord {
+  timestamp: string;
+  level: "INFO" | "WARN" | "ERROR";
+  trace_id: string;
+  message: string;
+}
+
+export async function fetchRecentLogs(gatewayUrl: string, lines = 50): Promise<LogRecord[]> {
+  const baseUrl = gatewayUrl.trim().replace(/\/+$/, "");
+  const response = await fetch(`${baseUrl}/logs/recent?lines=${lines}`);
+  if (!response.ok) {
+    throw new Error(`Logs fetch failed (HTTP ${response.status})`);
+  }
+  const data = (await response.json()) as { lines?: LogRecord[] };
+  return data.lines ?? [];
+}
+
+export function subscribeAuditStream(
+  gatewayUrl: string,
+  onAudit: (entry: AuditEntry) => void,
+  onStatus?: (status: { chain_valid: boolean; chain_status: string; total_entries: number }) => void,
+  onError?: () => void
+): () => void {
+  const baseUrl = gatewayUrl.trim().replace(/\/+$/, "");
+  const es = new EventSource(`${baseUrl}/audit/stream?limit=20`);
+
+  es.addEventListener("status", (ev) => {
+    try {
+      onStatus?.(JSON.parse((ev as MessageEvent).data));
+    } catch {
+      // ignore malformed frame
+    }
+  });
+
+  es.addEventListener("audit", (ev) => {
+    try {
+      onAudit(JSON.parse((ev as MessageEvent).data) as AuditEntry);
+    } catch {
+      // ignore malformed frame
+    }
+  });
+
+  es.onerror = () => {
+    onError?.();
+  };
+
+  return () => es.close();
+}
+

@@ -1,10 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   fetchRecentAudit,
+  fetchRecentLogs,
   invokeMcpCall,
+  subscribeAuditStream,
   type AgentRole,
+  type AuditEntry,
   type AuditRecentResponse,
   type InvokeMcpResult,
+  type LogRecord,
   type McpTool,
 } from "./api";
 
@@ -60,6 +64,11 @@ export function App() {
   const [approvalDigest, setApprovalDigest] = useState("");
   const [payloadText, setPayloadText] = useState(PRESETS[0].payload);
 
+  const [traceFilter, setTraceFilter] = useState("");
+  const [selectedEntry, setSelectedEntry] = useState<AuditEntry | null>(null);
+  const [logs, setLogs] = useState<LogRecord[]>([]);
+  const [liveConnected, setLiveConnected] = useState(false);
+
   const [result, setResult] = useState<InvokeMcpResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -76,10 +85,53 @@ export function App() {
     }
   }
 
+  async function refreshLogs() {
+    try {
+      const items = await fetchRecentLogs(gatewayUrl, 40);
+      setLogs(items);
+    } catch {
+      // keep existing log lines on transient error
+    }
+  }
+
   useEffect(() => {
     void refreshAudit();
+    void refreshLogs();
+
+    const unsubscribe = subscribeAuditStream(
+      gatewayUrl,
+      (entry) => {
+        setLiveConnected(true);
+        setAudit((prev) => {
+          const existing = prev?.entries ?? [];
+          if (existing.some((e) => e.entry_hash === entry.entry_hash)) {
+            return prev;
+          }
+          const nextEntries = [entry, ...existing].slice(0, 50);
+          return {
+            chain_valid: prev?.chain_valid ?? true,
+            chain_status: prev?.chain_status ?? "CHAIN_VALID",
+            total_entries: (prev?.total_entries ?? existing.length) + 1,
+            entries: nextEntries,
+          };
+        });
+        void refreshLogs();
+      },
+      (status) => {
+        setLiveConnected(true);
+        setAudit((prev) => ({
+          chain_valid: status.chain_valid,
+          chain_status: status.chain_status,
+          total_entries: status.total_entries,
+          entries: prev?.entries ?? [],
+        }));
+      },
+      () => setLiveConnected(false)
+    );
+
+    return unsubscribe;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [gatewayUrl]);
 
 
   function applyPreset(preset: Preset) {
@@ -150,6 +202,95 @@ export function App() {
             {preset.label}
           </button>
         ))}
+      </section>
+      <section className="grid gap-4 lg:grid-cols-3">
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold">Traces (SHA-256 WORM Chain)</h2>
+              <span className={`rounded px-2 py-0.5 font-mono text-[11px] ${liveConnected ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                {liveConnected ? "SSE LIVE" : "POLLING"}
+              </span>
+            </div>
+            <input
+              value={traceFilter}
+              onChange={(e) => setTraceFilter(e.target.value)}
+              placeholder="Filter trace_id, tool, reason..."
+              className="rounded border border-slate-300 px-2.5 py-1 font-mono text-xs"
+            />
+          </div>
+
+          <div className="overflow-x-auto rounded border border-slate-200">
+            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+              <thead className="bg-slate-50">
+                <tr>
+                  <th className="px-3 py-2">Trace</th>
+                  <th className="px-3 py-2">Decision</th>
+                  <th className="px-3 py-2">Tool</th>
+                  <th className="px-3 py-2">Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono">
+                {(audit?.entries ?? [])
+                  .filter((e) => {
+                    const q = traceFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      e.trace_id.toLowerCase().includes(q) ||
+                      e.tool.toLowerCase().includes(q) ||
+                      e.reason.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((entry) => (
+                    <tr
+                      key={entry.entry_hash}
+                      onClick={() => setSelectedEntry(entry)}
+                      className="cursor-pointer hover:bg-slate-50"
+                    >
+                      <td className="px-3 py-2">{entry.trace_id.slice(0, 12)}</td>
+                      <td className="px-3 py-2">{entry.decision}</td>
+                      <td className="px-3 py-2">{entry.tool}</td>
+                      <td className="px-3 py-2">{entry.reason}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+
+          {selectedEntry && (
+            <pre className="overflow-x-auto rounded bg-slate-950 p-3 text-[11px] text-slate-100">
+              {JSON.stringify(selectedEntry, null, 2)}
+            </pre>
+          )}
+        </div>
+
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Logs</h2>
+            <button
+              type="button"
+              onClick={() => void refreshLogs()}
+              className="rounded border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-100"
+            >
+              Refresh
+            </button>
+          </div>
+          <div className="max-h-96 space-y-1.5 overflow-y-auto rounded bg-slate-950 p-3 font-mono text-[11px] text-slate-100">
+            {logs.length === 0 ? (
+              <p className="text-slate-400">No log lines yet.</p>
+            ) : (
+              logs.map((line, i) => (
+                <div key={`${line.timestamp}-${i}`} className="border-b border-slate-800 pb-1">
+                  <span className={line.level === "WARN" ? "text-amber-300" : "text-emerald-300"}>
+                    [{line.level}]
+                  </span>{" "}
+                  <span className="text-slate-400">{line.trace_id.slice(0, 8)}</span>{" "}
+                  <span>{line.message}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       </section>
 
       <form

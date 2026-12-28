@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from typing import Any
+import httpx
+from fastapi.responses import StreamingResponse
 
 from fastapi import FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,6 +40,25 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "mcp-gateway"}
 
 
+import asyncio
+from fastapi.responses import StreamingResponse
+
+
+@app.get("/mcp")
+async def mcp_sse(request: Request) -> StreamingResponse:
+    async def event_stream():
+        yield "event: endpoint\ndata: /mcp\n\n"
+        while not await request.is_disconnected():
+            yield ": keepalive\n\n"
+            await asyncio.sleep(15)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/mcp/tools")
 def list_tools() -> dict[str, list[dict[str, str]]]:
     return {
@@ -71,3 +92,32 @@ def call_tool(
 def recent_audit(limit: int = 20) -> JSONResponse:
     status_code, body = _client.fetch_recent_audit(limit=limit)
     return JSONResponse(status_code=status_code, content=body)
+
+
+@app.get("/logs/recent")
+def recent_logs(lines: int = 50) -> JSONResponse:
+    with httpx.Client(timeout=_client.timeout_s) as client:
+        resp = client.get(f"{_client.base_url}/logs/recent", params={"lines": lines})
+    return JSONResponse(
+        status_code=resp.status_code, content=resp.json() if resp.content else {"lines": []}
+    )
+
+
+@app.get("/audit/stream")
+async def stream_audit(request: Request, limit: int = 20) -> StreamingResponse:
+    async def proxy():
+        async with httpx.AsyncClient(timeout=None) as client:
+            async with client.stream(
+                "GET", f"{_client.base_url}/audit/stream", params={"limit": limit}
+            ) as resp:
+                async for chunk in resp.aiter_raw():
+                    if await request.is_disconnected():
+                        break
+                    if chunk:
+                        yield chunk
+
+    return StreamingResponse(
+        proxy(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

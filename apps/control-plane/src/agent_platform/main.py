@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+import asyncio
+import json
+from fastapi.responses import StreamingResponse
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -147,3 +150,60 @@ def audit_recent(
 ) -> JSONResponse:
     result = read_recent_audit_events(_audit_path(), limit=limit)
     return JSONResponse(status_code=status.HTTP_200_OK, content=result)
+
+
+@app.get("/audit/stream")
+async def audit_stream(
+    request: Request, limit: int = Query(default=20, ge=1, le=200)
+) -> StreamingResponse:
+    """Stream SHA-256 WORM audit entries over SSE as new lines are appended."""
+    path = _audit_path()
+
+    async def event_generator():
+        initial = read_recent_audit_events(path, limit=limit)
+        entries = list(reversed(initial["entries"]))
+        last_seen = initial["total_entries"]
+        yield f"event: status\ndata: {json.dumps({'chain_valid': initial['chain_valid'], 'chain_status': initial['chain_status'], 'total_entries': last_seen})}\n\n"
+        for entry in entries:
+            yield f"id: {entry['entry_hash']}\nevent: audit\ndata: {json.dumps(entry)}\n\n"
+
+        while not await request.is_disconnected():
+            await asyncio.sleep(1.0)
+            if not path.exists():
+                continue
+            lines = [l.strip() for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            if len(lines) > last_seen:
+                current = read_recent_audit_events(path, limit=len(lines) - last_seen)
+                for entry in reversed(current["entries"]):
+                    yield f"id: {entry['entry_hash']}\nevent: audit\ndata: {json.dumps(entry)}\n\n"
+                last_seen = len(lines)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/logs/recent")
+def logs_recent(lines: int = Query(default=50, ge=1, le=200)) -> JSONResponse:
+    """Return the last N JSONL audit/event lines formatted as structured log records."""
+    path = _audit_path()
+    if not path.exists():
+        return JSONResponse(status_code=200, content={"lines": []})
+    raw = [l.strip() for l in path.read_text(encoding="utf-8").splitlines() if l.strip()][-lines:]
+    records = []
+    for line in raw:
+        try:
+            rec = json.loads(line)
+            records.append(
+                {
+                    "timestamp": rec.get("timestamp", ""),
+                    "level": "WARN" if rec.get("decision") == "DENY" else "INFO",
+                    "trace_id": rec.get("trace_id", ""),
+                    "message": f"{rec.get('decision')} {rec.get('tool')} ({rec.get('role')}/{rec.get('tenant_id')}): {rec.get('reason')}",
+                }
+            )
+        except json.JSONDecodeError:
+            records.append({"timestamp": "", "level": "INFO", "trace_id": "", "message": line})
+    return JSONResponse(status_code=200, content={"lines": list(reversed(records))})
