@@ -5,11 +5,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi import FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from agent_platform.audit import DEFAULT_AUDIT_PATH, append_audit_event
+from agent_platform.audit import DEFAULT_AUDIT_PATH, append_audit_event, read_recent_audit_events
 from agent_platform.auth import authorize_mcp_call
 from agent_platform.factory import build_adapters
 from agent_platform.guardrails import (
@@ -139,3 +139,11 @@ def mcp_call(
                 "detail": exc.detail,
             },
         )
+
+
+@app.get("/audit/recent")
+def audit_recent(
+    limit: int = Query(default=20, ge=1, le=200),
+) -> JSONResponse:
+    result = read_recent_audit_events(_audit_path(), limit=limit)
+    return JSONResponse(status_code=status.HTTP_200_OK, content=result)

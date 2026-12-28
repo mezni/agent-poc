@@ -111,3 +111,37 @@ def verify_audit_chain(audit_path: Path) -> tuple[bool, str]:
             expected_prev = stored_hash
 
     return True, "CHAIN_VALID"
+
+
+def read_recent_audit_events(
+    audit_path: Path | None = None,
+    *,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Verify the SHA-256 WORM chain and return the most recent entries (newest first)."""
+    target = audit_path or DEFAULT_AUDIT_PATH
+    clamped_limit = min(max(limit, 1), 200)
+    chain_valid, chain_status = verify_audit_chain(target)
+
+    if not target.exists() or target.stat().st_size == 0:
+        return {
+            "chain_valid": True,
+            "chain_status": "EMPTY_CHAIN",
+            "total_entries": 0,
+            "entries": [],
+        }
+
+    records: list[dict[str, Any]] = []
+    with target.open("r", encoding="utf-8") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if line:
+                records.append(json.loads(line))
+
+    recent = list(reversed(records[-clamped_limit:]))
+    return {
+        "chain_valid": chain_valid,
+        "chain_status": chain_status,
+        "total_entries": len(records),
+        "entries": recent,
+    }

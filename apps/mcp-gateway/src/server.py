@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from src.client import ControlPlaneClient
 
 app = FastAPI(title="Agent Harness MCP Gateway", version="0.1.0")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://localhost:3000"],
@@ -63,4 +64,10 @@ def call_tool(
         x_approval_digest=x_approval_digest,
         x_trace_id=request.headers.get("X-Trace-Id"),
     )
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@app.get("/audit/recent")
+def recent_audit(limit: int = 20) -> JSONResponse:
+    status_code, body = _client.fetch_recent_audit(limit=limit)
     return JSONResponse(status_code=status_code, content=body)

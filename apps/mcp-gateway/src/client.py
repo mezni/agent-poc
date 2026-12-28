@@ -41,3 +41,12 @@ class ControlPlaneClient:
             )
         body = response.json() if response.content else {}
         return response.status_code, body
+
+    def fetch_recent_audit(self, limit: int = 20) -> tuple[int, dict[str, Any]]:
+        with httpx.Client(timeout=self.timeout_s) as client:
+            response = client.get(
+                f"{self.base_url}/audit/recent",
+                params={"limit": limit},
+            )
+        body = response.json() if response.content else {}
+        return response.status_code, body
