@@ -45,4 +45,3 @@ def test_payload_tenant_spoofing_blocked_403() -> None:
         )
     assert exc.value.status_code == 403
     assert exc.value.detail == "PAYLOAD_TENANT_MISMATCH"
-

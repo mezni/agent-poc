@@ -100,4 +100,3 @@ def authorize_mcp_call(
     assert_tool_allowed(principal, tool)
     assert_tenant_scope(principal, tool, payload=payload)
     return principal
-
